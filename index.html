@@ -1,0 +1,1143 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>進階數位PDF簽名工具</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 引入 PDF.js 庫用於渲染 PDF -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
+    <!-- 引入 jsPDF 庫用於將 Canvas 轉換為 PDF -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <!-- 引入 Firebase SDK (Compat 版本以相容現有架構) -->
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
+
+    <script>
+        // 設定 Tailwind CSS
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans TC', 'sans-serif'],
+                    },
+                    colors: {
+                        'primary': '#4F46E5',
+                        'primary-dark': '#4338CA',
+                        'tool-active': '#DBEAFE', /* 工具選中背景色 */
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        /* 隱藏預設的檔案輸入 */
+        input[type="file"] {
+            display: none;
+        }
+        /* 主要畫布容器樣式 */
+        #canvasContainer {
+            min-height: 500px;
+            display: flex;
+            justify-content: center;
+            align-items: center; 
+            padding: 16px;
+            background-color: #525659; /* PDF 閱讀器常用深灰背景 */
+            overflow-x: auto;
+            border-radius: 0.5rem;
+            position: relative;
+        }
+        /* 畫布本身樣式 */
+        #pdfCanvas {
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.5);
+            background-color: white;
+            display: none;
+        }
+        /* 載入指示器樣式 */
+        .loader {
+            border: 4px solid #f3f3f3;
+            border-top: 4px solid #4F46E5;
+            border-radius: 50%;
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+        /* 自定義捲軸 */
+        .page-list-scroll::-webkit-scrollbar {
+            width: 8px;
+        }
+        .page-list-scroll::-webkit-scrollbar-track {
+            background: #f1f1f1; 
+        }
+        .page-list-scroll::-webkit-scrollbar-thumb {
+            background: #cbd5e1; 
+            border-radius: 4px;
+        }
+        .page-list-scroll::-webkit-scrollbar-thumb:hover {
+            background: #94a3b8; 
+        }
+        /* 說明分頁按鈕樣式 */
+        .tab-btn.active {
+            color: #4F46E5;
+            border-bottom: 2px solid #4F46E5;
+            font-weight: 600;
+        }
+        .tab-btn {
+            color: #6B7280;
+            padding-bottom: 4px;
+            font-size: 0.875rem;
+            margin-right: 12px;
+            transition: all 0.2s;
+        }
+        .tab-btn:hover {
+            color: #374151;
+        }
+    </style>
+</head>
+<body class="bg-gray-100 font-sans p-4 md:p-8">
+
+    <div id="app" class="max-w-7xl mx-auto">
+        <h1 class="text-3xl font-extrabold text-gray-900 mb-6 border-b pb-2 flex items-center">
+            📄 進階數位文件簽署工具 
+            <span class="ml-3 text-sm font-normal text-white bg-primary px-2 py-1 rounded-md">Pro</span>
+            <span class="ml-auto text-sm font-normal text-gray-500">工具開發者: 林欣蓁</span>
+        </h1>
+
+        <!-- 主要佈局：左側控制 + 右側預覽 -->
+        <div class="flex flex-col lg:flex-row gap-6">
+            
+            <!-- 左側：控制面板 -->
+            <div class="lg:w-1/3 space-y-6">
+                
+                <!-- 檔案上傳區 -->
+                <div class="bg-white p-5 rounded-xl shadow-sm">
+                    <h3 class="font-bold text-gray-800 mb-3 flex items-center">
+                        <span class="bg-gray-200 text-gray-700 w-6 h-6 rounded-full flex items-center justify-center text-xs mr-2">1</span>
+                        文件與簽名
+                    </h3>
+                    
+                    <div class="space-y-4">
+                        <!-- PDF 上傳 -->
+                        <div>
+                            <div class="flex space-x-2">
+                                <label for="pdfFile" class="flex-grow inline-flex items-center justify-center px-4 py-2 border border-gray-300 rounded-lg shadow-sm text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 cursor-pointer transition">
+                                    📂 選擇 PDF
+                                </label>
+                                <button id="deletePdfButton" class="px-3 py-2 bg-red-100 text-red-600 rounded-lg shadow-sm text-sm font-medium hover:bg-red-200 transition disabled:opacity-50" disabled>
+                                    刪除
+                                </button>
+                            </div>
+                            <input type="file" id="pdfFile" accept="application/pdf">
+                            <p id="pdfStatus" class="mt-1 text-xs text-gray-500 truncate">未選擇文件</p>
+                        </div>
+
+                        <!-- 簽名上傳 -->
+                        <div>
+                            <div class="flex space-x-2">
+                                <label for="signatureImage" class="flex-grow inline-flex items-center justify-center px-4 py-2 border border-blue-200 text-blue-700 rounded-lg shadow-sm text-sm font-medium bg-blue-50 hover:bg-blue-100 cursor-pointer transition">
+                                    🖊️ 上傳簽名 (自動去背)
+                                </label>
+                                <button id="deleteSignatureButton" class="px-3 py-2 bg-red-100 text-red-600 rounded-lg shadow-sm text-sm font-medium hover:bg-red-200 transition disabled:opacity-50" disabled>
+                                    刪除
+                                </button>
+                            </div>
+                            <input type="file" id="signatureImage" accept="image/*">
+                            <p id="signatureStatus" class="mt-1 text-xs text-gray-500 truncate">未選擇圖片</p>
+                            
+                            <!-- 簽名大小調整 -->
+                            <div class="mt-3 space-y-3">
+                                <div>
+                                    <div class="flex justify-between text-xs text-gray-600 mb-1">
+                                        <span>簽名與日期大小</span>
+                                        <span id="scaleValue">30%</span>
+                                    </div>
+                                    <input type="range" id="scaleFactor" min="10" max="100" value="30" step="5" class="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer">
+                                </div>
+                                
+                                <!-- 去背靈敏度 -->
+                                <div>
+                                    <div class="flex justify-between text-xs text-gray-600 mb-1">
+                                        <span title="數值越小，去背越乾淨(可能誤刪筆畫)；數值越大，保留越多細節">去背靈敏度 (越低越乾淨)</span>
+                                        <span id="thresholdValue">160</span>
+                                    </div>
+                                    <input type="range" id="thresholdSlider" min="50" max="250" value="160" step="5" class="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer">
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 資料輸入區 -->
+                <div class="bg-white p-5 rounded-xl shadow-sm">
+                    <h3 class="font-bold text-gray-800 mb-3 flex items-center">
+                        <span class="bg-gray-200 text-gray-700 w-6 h-6 rounded-full flex items-center justify-center text-xs mr-2">2</span>
+                        資料填寫
+                    </h3>
+                    
+                    <div class="space-y-3">
+                        <div>
+                            <label class="block text-xs font-medium text-gray-700 mb-1">院區</label>
+                            <select id="branchSelect" class="w-full p-2 border border-gray-300 rounded-lg text-sm bg-gray-50">
+                                <option value="" disabled selected>請選擇院區</option>
+                                <option value="10">總院 (10)</option>
+                                <option value="13">柳營 (13)</option>
+                                <option value="14">佳里 (14)</option>
+                            </select>
+                        </div>
+
+                        <div>
+                            <label class="block text-xs font-medium text-gray-700 mb-1">請購單編號 (每行一個)</label>
+                            <textarea id="poNumbersInput" rows="3" class="w-full p-2 border border-gray-300 rounded-lg text-sm bg-gray-50" placeholder="例如：202310001"></textarea>
+                        </div>
+
+                        <!-- 文字大小調整 -->
+                        <div>
+                            <div class="flex justify-between text-xs text-gray-600 mb-1">
+                                <span>請購單字體大小</span>
+                                <span id="poFontSizeValue">14px</span>
+                            </div>
+                            <input type="range" id="poFontSizeSlider" min="10" max="40" value="14" step="1" class="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer">
+                        </div>
+                         
+                        <div class="flex items-center pt-2">
+                            <input id="multiPoModeCheckbox" type="checkbox" class="h-4 w-4 text-primary rounded border-gray-300">
+                            <label for="multiPoModeCheckbox" class="ml-2 block text-sm text-gray-700">
+                                僅放置文字 (不含簽名/日期)
+                            </label>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 下載選項區 -->
+                <div class="bg-white p-5 rounded-xl shadow-sm flex flex-col h-64">
+                    <h3 class="font-bold text-gray-800 mb-2 flex items-center justify-between">
+                        <div class="flex items-center">
+                            <span class="bg-gray-200 text-gray-700 w-6 h-6 rounded-full flex items-center justify-center text-xs mr-2">3</span>
+                            下載設定
+                        </div>
+                        <button id="selectAllPagesBtn" class="text-xs text-primary hover:underline" disabled>全選</button>
+                    </h3>
+                    
+                    <div class="text-xs text-gray-500 mb-2">請勾選要合併下載的頁面：</div>
+                    
+                    <!-- 頁面列表容器 -->
+                    <div id="pageSelectionContainer" class="flex-grow overflow-y-auto page-list-scroll border rounded-lg p-2 bg-gray-50">
+                        <p class="text-center text-gray-400 mt-4 text-sm">請先載入 PDF</p>
+                    </div>
+
+                    <div class="mt-4 pt-3 border-t grid grid-cols-2 gap-3">
+                        <button id="exportPdfButton" class="col-span-2 bg-primary text-white py-2 rounded-lg font-semibold shadow hover:bg-primary-dark transition disabled:opacity-50 text-sm" disabled>
+                            下載合併 PDF
+                        </button>
+                    </div>
+                </div>
+
+                <!-- NEW: 分頁式說明區 -->
+                <div class="bg-white p-4 rounded-xl shadow-sm">
+                    <div class="flex border-b border-gray-200 mb-3">
+                        <button class="tab-btn active" data-tab="tab-start">快速上手</button>
+                        <button class="tab-btn" data-tab="tab-tools">工具介紹</button>
+                        <button class="tab-btn" data-tab="tab-faq">常見問題</button>
+                    </div>
+
+                    <div id="tab-start" class="tab-content text-xs text-gray-600 leading-relaxed space-y-2">
+                        <p>1. 上傳 <strong>PDF 文件</strong>。</p>
+                        <p>2. 上傳 <strong>簽名圖檔</strong> (系統會自動記憶，下次免上傳)。</p>
+                        <p>3. 填寫請購單編號。</p>
+                        <p>4. 使用 <strong>移動/簽名</strong> 工具，在 PDF 上點擊或拖曳即可放置。</p>
+                        <p>5. 完成後在「下載設定」勾選頁面並下載。</p>
+                    </div>
+
+                    <div id="tab-tools" class="tab-content hidden text-xs text-gray-600 leading-relaxed space-y-2">
+                        <div class="flex items-center"><span class="w-4 mr-1">👆</span> <strong>移動/簽名</strong>：放置簽名檔或文字，可拖曳移動。</div>
+                        <div class="flex items-center"><span class="w-4 mr-1">🖍️</span> <strong>螢光筆</strong>：繪製半透明黃色標記。</div>
+                        <div class="flex items-center"><span class="w-4 mr-1">🟥</span> <strong>紅框</strong>：繪製重點提示紅框。</div>
+                        <div class="flex items-center"><span class="w-4 mr-1">⬜</span> <strong>立可白</strong>：白色遮蔽，用於塗改。</div>
+                        <div class="mt-2 text-red-500 font-bold">★ 右鍵點擊任何物件即可刪除 (不限工具)。</div>
+                    </div>
+
+                    <div id="tab-faq" class="tab-content hidden text-xs text-gray-600 leading-relaxed space-y-2">
+                        <p><strong>Q: 簽名檔需要每次上傳嗎？</strong><br>A: <strong>不需要</strong>。系統會自動儲存您的簽名。若需更換，請先點擊「刪除」按鈕，再上傳新的圖片。</p>
+                        <p><strong>Q: 簽名背景灰灰的？</strong><br>A: 調整「去背靈敏度」，向左拉更乾淨，向右拉保留細節。</p>
+                        <p><strong>Q: 簽名或日期被擋住？</strong><br>A: 系統已自動調整間距，請購單字體放大時會自動往下推移。</p>
+                        <p><strong>Q: 如何刪除畫錯的框？</strong><br>A: 無需切換工具，直接對準物件按 <strong>滑鼠右鍵</strong> 即可刪除。</p>
+                    </div>
+                </div>
+
+            </div>
+
+            <!-- 右側：編輯區域 -->
+            <div class="lg:w-2/3 flex flex-col">
+                
+                <!-- 工具列 -->
+                <div class="bg-white p-2 rounded-xl shadow-sm mb-4 flex flex-wrap items-center justify-between gap-2">
+                    
+                    <!-- 工具選擇按鈕群 -->
+                    <div class="flex bg-gray-100 p-1 rounded-lg">
+                        <button class="tool-btn px-3 py-1.5 rounded-md text-sm font-medium flex items-center transition bg-white shadow-sm text-gray-800" data-tool="cursor" title="移動與放置簽名">
+                            👆 移動/簽名
+                        </button>
+                        <button class="tool-btn px-3 py-1.5 rounded-md text-sm font-medium flex items-center transition text-gray-600 hover:bg-gray-200" data-tool="highlight" title="螢光筆 (黃色透明)">
+                            🖍️ 螢光筆
+                        </button>
+                        <button class="tool-btn px-3 py-1.5 rounded-md text-sm font-medium flex items-center transition text-gray-600 hover:bg-gray-200" data-tool="box" title="紅框圈選">
+                            🟥 紅框
+                        </button>
+                        <button class="tool-btn px-3 py-1.5 rounded-md text-sm font-medium flex items-center transition text-gray-600 hover:bg-gray-200" data-tool="whiteout" title="立可白 (遮蔽)">
+                            ⬜ 立可白
+                        </button>
+                    </div>
+
+                    <!-- 翻頁器 -->
+                    <div class="flex items-center space-x-2 bg-gray-100 p-1 rounded-lg">
+                        <button id="prevPage" class="w-8 h-8 flex items-center justify-center bg-white rounded shadow-sm text-gray-600 hover:bg-gray-50 disabled:opacity-50" disabled>←</button>
+                        <span id="pageInfo" class="text-sm font-mono w-24 text-center">0 / 0</span>
+                        <button id="nextPage" class="w-8 h-8 flex items-center justify-center bg-white rounded shadow-sm text-gray-600 hover:bg-gray-50 disabled:opacity-50" disabled>→</button>
+                    </div>
+                </div>
+
+                <!-- 畫布區域 -->
+                <div id="canvasContainer" class="flex-grow shadow-inner">
+                    <div id="loader" class="loader hidden"></div>
+                    <canvas id="pdfCanvas"></canvas>
+                </div>
+                
+                <div id="messageBox" class="mt-4 p-3 text-sm rounded-lg text-center hidden transition-opacity duration-300" role="alert"></div>
+
+                <div class="mt-2 text-center text-xs text-gray-500">
+                    提示：左鍵拖曳繪製/移動，右鍵點擊物件刪除。
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        window.onload = function() {
+            // Firebase 整合
+            const firebaseConfig = {
+                apiKey: "AIzaSyDku5DkIcS9XPLjUXdwTyLafXdReXjy9tE",
+                authDomain: "planning-with-ai-2cc5d.firebaseapp.com",
+                projectId: "planning-with-ai-2cc5d",
+                storageBucket: "planning-with-ai-2cc5d.firebasestorage.app",
+                messagingSenderId: "329363786147",
+                appId: "1:329363786147:web:3a4a8166577bce49033216"
+            };
+            
+            // 初始化 Firebase (若 SDK 已載入)
+            if (typeof firebase !== 'undefined' && !firebase.apps.length) {
+                firebase.initializeApp(firebaseConfig);
+                console.log("Firebase initialized successfully");
+            } else if (typeof firebase === 'undefined') {
+                console.warn("Firebase SDK not loaded");
+            }
+
+            // PDF.js 設定
+            if (typeof pdfjsLib === 'undefined') {
+                alert("錯誤：核心函式庫 (PDF.js) 載入失敗，請檢查網路連線。");
+                return; 
+            }
+            pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
+
+            // --- 全域變數 ---
+            let pdfDoc = null; 
+            let currentPage = 1; 
+            let rawSignatureImg = null; 
+            let signatureImg = null; 
+            let basePageImageData = null; 
+            let currentRenderTask = null; 
+            
+            let signaturePlacements = {}; 
+            let pageShapes = {};
+
+            let currentTool = 'cursor'; 
+            let isDrawing = false;
+            let startPos = { x: 0, y: 0 }; 
+            let currentDrawingRect = null; 
+            
+            let signatureScale = 0.3; 
+            let poFontSize = 14; 
+            
+            let isDragging = false;
+            let draggedObject = null; 
+            let dragOffset = { x: 0, y: 0 };
+
+            // --- DOM 元素 ---
+            const dom = {
+                pdfFile: document.getElementById('pdfFile'),
+                signatureImage: document.getElementById('signatureImage'),
+                scaleFactor: document.getElementById('scaleFactor'),
+                thresholdSlider: document.getElementById('thresholdSlider'),
+                thresholdValue: document.getElementById('thresholdValue'),
+                poNumbers: document.getElementById('poNumbersInput'),
+                poFontSizeSlider: document.getElementById('poFontSizeSlider'),
+                poFontSizeValue: document.getElementById('poFontSizeValue'),
+                multiPoMode: document.getElementById('multiPoModeCheckbox'),
+                branchSelect: document.getElementById('branchSelect'),
+                canvas: document.getElementById('pdfCanvas'),
+                ctx: document.getElementById('pdfCanvas').getContext('2d'),
+                pageInfo: document.getElementById('pageInfo'),
+                pdfStatus: document.getElementById('pdfStatus'),
+                signatureStatus: document.getElementById('signatureStatus'),
+                scaleValue: document.getElementById('scaleValue'),
+                messageBox: document.getElementById('messageBox'),
+                exportPdfBtn: document.getElementById('exportPdfButton'),
+                prevPageBtn: document.getElementById('prevPage'),
+                nextPageBtn: document.getElementById('nextPage'),
+                loader: document.getElementById('loader'), 
+                deletePdfBtn: document.getElementById('deletePdfButton'),
+                deleteSigBtn: document.getElementById('deleteSignatureButton'),
+                toolBtns: document.querySelectorAll('.tool-btn'),
+                pageSelectionContainer: document.getElementById('pageSelectionContainer'),
+                selectAllPagesBtn: document.getElementById('selectAllPagesBtn'),
+                // 說明分頁按鈕
+                tabBtns: document.querySelectorAll('.tab-btn'),
+                tabContents: document.querySelectorAll('.tab-content'),
+            };
+
+            // --- Tab 切換邏輯 ---
+            dom.tabBtns.forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    // 移除所有 active
+                    dom.tabBtns.forEach(b => b.classList.remove('active'));
+                    dom.tabContents.forEach(c => c.classList.add('hidden'));
+                    
+                    // 啟用當前
+                    e.target.classList.add('active');
+                    const targetId = e.target.dataset.tab;
+                    document.getElementById(targetId).classList.remove('hidden');
+                });
+            });
+
+            // --- 工具函數 ---
+
+            const getFormattedDate = () => {
+                const now = new Date();
+                const year = now.getFullYear();
+                const month = String(now.getMonth() + 1).padStart(2, '0');
+                const day = String(now.getDate()).padStart(2, '0');
+                return `${year}/${month}/${day}`;
+            };
+            const todayDate = getFormattedDate();
+
+            const showMessage = (text, type = 'info') => {
+                dom.messageBox.textContent = text;
+                dom.messageBox.className = 'mt-4 p-3 text-sm rounded-lg text-center';
+                dom.messageBox.classList.remove('hidden');
+                
+                if (type === 'error') dom.messageBox.classList.add('bg-red-100', 'text-red-800');
+                else if (type === 'success') dom.messageBox.classList.add('bg-green-100', 'text-green-800');
+                else dom.messageBox.classList.add('bg-blue-100', 'text-blue-800');
+
+                setTimeout(() => {
+                    dom.messageBox.classList.add('hidden');
+                }, 3000);
+            };
+
+            // --- 簽名去背處理 ---
+            function processSignatureImage(img, threshold) {
+                const tempCanvas = document.createElement('canvas');
+                const tempCtx = tempCanvas.getContext('2d');
+                tempCanvas.width = img.width;
+                tempCanvas.height = img.height;
+                
+                tempCtx.drawImage(img, 0, 0);
+                const imageData = tempCtx.getImageData(0, 0, tempCanvas.width, tempCanvas.height);
+                const data = imageData.data;
+                
+                for (let i = 0; i < data.length; i += 4) {
+                    const r = data[i];
+                    const g = data[i + 1];
+                    const b = data[i + 2];
+                    const brightness = (r * 299 + g * 587 + b * 114) / 1000;
+                    
+                    if (brightness > threshold) {
+                        data[i + 3] = 0; 
+                    }
+                }
+                
+                tempCtx.putImageData(imageData, 0, 0);
+                const newImg = new Image();
+                newImg.src = tempCanvas.toDataURL();
+                return newImg;
+            }
+
+            function applySignatureProcessing() {
+                if (!rawSignatureImg) return;
+                const threshold = parseInt(dom.thresholdSlider.value);
+                const processedImg = processSignatureImage(rawSignatureImg, threshold);
+                processedImg.onload = () => {
+                    signatureImg = processedImg;
+                    if (pdfDoc) redrawFast(); 
+                };
+            }
+
+            function loadSignatureImageFromBase64(base64Data, sourceName = '檔案') {
+                const img = new Image();
+                img.onload = () => {
+                    rawSignatureImg = img; 
+                    applySignatureProcessing(); 
+                    
+                    dom.signatureStatus.textContent = `簽名已載入 (${sourceName})`;
+                    // 根據來源顯示不同提示
+                    const msg = sourceName === '自動載入' 
+                        ? '已自動載入上次儲存的簽名。' 
+                        : '簽名載入成功！系統已自動儲存，下次無需重新上傳。請調整去背靈敏度。';
+                    showMessage(msg, 'success');
+                    updateControls(); 
+                };
+                img.onerror = () => showMessage('圖片載入失敗', 'error');
+                img.src = base64Data;
+            }
+
+            // --- 工具切換 ---
+            dom.toolBtns.forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    dom.toolBtns.forEach(b => {
+                        b.classList.remove('bg-white', 'shadow-sm', 'text-gray-800');
+                        b.classList.add('text-gray-600', 'hover:bg-gray-200');
+                    });
+                    const target = e.currentTarget;
+                    target.classList.remove('text-gray-600', 'hover:bg-gray-200');
+                    target.classList.add('bg-white', 'shadow-sm', 'text-gray-800');
+
+                    currentTool = target.dataset.tool;
+                    updateCursor();
+                });
+            });
+
+            function updateCursor() {
+                if (currentTool === 'cursor') {
+                    dom.canvas.style.cursor = 'pointer'; 
+                } else {
+                    dom.canvas.style.cursor = 'crosshair'; 
+                }
+            }
+
+            // --- PDF 處理 ---
+            async function loadPDF(event) {
+                const file = event.target.files[0];
+                if (!file) return;
+                
+                dom.loader.classList.remove('hidden');
+                dom.canvas.style.display = 'none';
+                dom.pdfStatus.textContent = `載入中... ${file.name}`;
+
+                try {
+                    const arrayBuffer = await file.arrayBuffer();
+                    pdfDoc = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+                    currentPage = 1;
+                    signaturePlacements = {};
+                    pageShapes = {};
+                    
+                    dom.pdfStatus.textContent = `文件: ${file.name}`;
+                    showMessage('PDF 載入成功', 'success');
+                    
+                    await renderPage(currentPage);
+                    generatePageList(); 
+                } catch (error) {
+                    console.error(error);
+                    showMessage('PDF 載入失敗', 'error');
+                } finally {
+                    dom.loader.classList.add('hidden');
+                }
+            }
+
+            function generatePageList() {
+                dom.pageSelectionContainer.innerHTML = '';
+                if (!pdfDoc) return;
+
+                const total = pdfDoc.numPages;
+                for (let i = 1; i <= total; i++) {
+                    const div = document.createElement('div');
+                    div.className = 'flex items-center p-2 hover:bg-white rounded transition border-b border-gray-100 last:border-0';
+                    
+                    const hasEdits = (signaturePlacements[i] && signaturePlacements[i].length > 0) || 
+                                     (pageShapes[i] && pageShapes[i].length > 0);
+                    
+                    const checkedAttr = hasEdits ? 'checked' : '';
+                    const editBadge = hasEdits ? `<span class="ml-2 px-1.5 py-0.5 bg-blue-100 text-blue-700 text-xs rounded-full">已編輯</span>` : '';
+
+                    div.innerHTML = `
+                        <input type="checkbox" id="page_check_${i}" class="page-checkbox h-4 w-4 text-primary rounded border-gray-300 focus:ring-primary" value="${i}" ${checkedAttr}>
+                        <label for="page_check_${i}" class="ml-2 text-sm text-gray-700 cursor-pointer flex-grow flex items-center">
+                            第 ${i} 頁 ${editBadge}
+                        </label>
+                    `;
+                    dom.pageSelectionContainer.appendChild(div);
+                }
+                dom.selectAllPagesBtn.disabled = false;
+            }
+
+            dom.selectAllPagesBtn.addEventListener('click', () => {
+                const checkboxes = document.querySelectorAll('.page-checkbox');
+                const allChecked = Array.from(checkboxes).every(cb => cb.checked);
+                checkboxes.forEach(cb => cb.checked = !allChecked);
+                dom.selectAllPagesBtn.textContent = allChecked ? '全選' : '取消全選';
+            });
+
+            async function renderPage(num) {
+                if (!pdfDoc) return;
+                if (currentRenderTask) currentRenderTask.cancel();
+
+                currentPage = num;
+                updateControls();
+                dom.canvas.style.display = 'block';
+
+                try {
+                    const page = await pdfDoc.getPage(num);
+                    const viewport = page.getViewport({ scale: 1.5 });
+                    dom.canvas.height = viewport.height;
+                    dom.canvas.width = viewport.width;
+
+                    const renderContext = {
+                        canvasContext: dom.ctx,
+                        viewport: viewport
+                    };
+
+                    dom.ctx.clearRect(0, 0, dom.canvas.width, dom.canvas.height);
+                    currentRenderTask = page.render(renderContext);
+                    await currentRenderTask.promise;
+                    currentRenderTask = null;
+
+                    basePageImageData = dom.ctx.getImageData(0, 0, dom.canvas.width, dom.canvas.height);
+                    drawAll(num); 
+                    updatePageListStatus(num);
+
+                } catch (e) {
+                    if (e.name !== 'RenderingCancelledException') console.error(e);
+                }
+            }
+
+            function updatePageListStatus(pageNum) {
+                const checkbox = document.getElementById(`page_check_${pageNum}`);
+                if (checkbox) {
+                    const hasEdits = (signaturePlacements[pageNum]?.length > 0) || (pageShapes[pageNum]?.length > 0);
+                    if (hasEdits && !checkbox.checked) {
+                        checkbox.checked = true; 
+                        if (!checkbox.parentNode.innerHTML.includes('已編輯')) {
+                            const span = document.createElement('span');
+                            span.className = 'ml-2 px-1.5 py-0.5 bg-blue-100 text-blue-700 text-xs rounded-full';
+                            span.textContent = '已編輯';
+                            checkbox.parentNode.querySelector('label').appendChild(span);
+                        }
+                    }
+                }
+            }
+
+            function redrawFast() {
+                if (!basePageImageData) return;
+                dom.ctx.putImageData(basePageImageData, 0, 0);
+                drawAll(currentPage);
+                
+                if (currentDrawingRect && isDrawing && currentTool !== 'cursor') {
+                    drawShapePreview(currentDrawingRect, currentTool);
+                }
+            }
+
+            function drawAll(pageNum) {
+                const cw = dom.canvas.width;
+                const ch = dom.canvas.height;
+                
+                const shapes = pageShapes[pageNum] || [];
+                for (const shape of shapes) {
+                    const x = shape.x * cw;
+                    const y = shape.y * ch;
+                    const w = shape.w * cw;
+                    const h = shape.h * ch;
+
+                    dom.ctx.save();
+                    if (shape.type === 'whiteout') {
+                        dom.ctx.fillStyle = 'white';
+                        dom.ctx.fillRect(x, y, w, h);
+                    } else if (shape.type === 'highlight') {
+                        dom.ctx.fillStyle = 'rgba(255, 255, 0, 0.4)'; 
+                        dom.ctx.fillRect(x, y, w, h);
+                    } else if (shape.type === 'box') {
+                        dom.ctx.strokeStyle = 'red';
+                        dom.ctx.lineWidth = 3;
+                        dom.ctx.strokeRect(x, y, w, h);
+                    }
+                    dom.ctx.restore();
+                }
+
+                const placements = signaturePlacements[pageNum] || [];
+                for (const p of placements) {
+                    drawPlacement(p, cw, ch);
+                    
+                    if (draggedObject && draggedObject.type === 'placement' && draggedObject.data === p) {
+                        const b = getPlacementBounds(p, cw, ch);
+                        dom.ctx.save();
+                        dom.ctx.strokeStyle = '#4F46E5';
+                        dom.ctx.setLineDash([5, 5]);
+                        dom.ctx.lineWidth = 2;
+                        dom.ctx.strokeRect(b.x, b.y, b.w, b.h);
+                        dom.ctx.restore();
+                    }
+                }
+            }
+
+            function drawShapePreview(rect, type) {
+                dom.ctx.save();
+                if (type === 'whiteout') {
+                    dom.ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
+                    dom.ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+                    dom.ctx.strokeStyle = '#ccc';
+                    dom.ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
+                } else if (type === 'highlight') {
+                    dom.ctx.fillStyle = 'rgba(255, 255, 0, 0.4)';
+                    dom.ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+                } else if (type === 'box') {
+                    dom.ctx.strokeStyle = 'red';
+                    dom.ctx.lineWidth = 3;
+                    dom.ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
+                }
+                dom.ctx.restore();
+            }
+
+            function drawPlacement(p, cw, ch) {
+                const poFontSizePx = poFontSize; 
+                // 修改：日期字體大小線性縮放 (base 12px + up to 45px depending on signatureScale)
+                const dateFontSize = Math.max(12, signatureScale * 45);
+                let currentY = p.y * ch;
+                let sigW = 0, sigH = 0;
+                
+                if (p.isSignatureBlock && signatureImg) {
+                    sigW = cw * signatureScale;
+                    sigH = (sigW / signatureImg.width) * signatureImg.height;
+                } else {
+                    sigW = 150; 
+                }
+                const centerX = (p.x * cw) + (sigW / 2);
+
+                if (p.isSignatureBlock && signatureImg) {
+                    dom.ctx.drawImage(signatureImg, p.x * cw, currentY, sigW, sigH);
+                    // 簽名後方間距
+                    currentY += sigH + (dateFontSize * 0.5); 
+                    
+                    dom.ctx.font = `bold ${dateFontSize}px "Noto Sans TC", sans-serif`;
+                    dom.ctx.fillStyle = 'black';
+                    dom.ctx.textAlign = 'center';
+                    dom.ctx.fillText(todayDate, centerX, currentY);
+                    
+                    // 修改：日期與請購單號的間距 (日期高度的一半 + 5px + 請購單字體高度)
+                    // 這樣當 PO 字體變大時，它會往下推，不會往上蓋
+                    currentY += (dateFontSize * 0.5) + 5 + poFontSizePx; 
+                }
+
+                if (p.poList && p.poList.length > 0) {
+                    dom.ctx.font = `${poFontSizePx}px "Noto Sans TC", sans-serif`;
+                    dom.ctx.fillStyle = 'black';
+                    dom.ctx.textAlign = p.isSignatureBlock ? 'center' : 'left';
+                    const posX = p.isSignatureBlock ? centerX : (p.x * cw);
+                    
+                    p.poList.forEach(po => {
+                        dom.ctx.fillText(po, posX, currentY);
+                        currentY += (poFontSizePx + 6);
+                    });
+                }
+                dom.ctx.textAlign = 'left'; 
+            }
+
+            function getPlacementBounds(p, cw, ch) {
+                let w = 0, h = 0;
+                let sigW = 0, sigH = 0;
+                const poHeight = (poFontSize + 6); 
+                // 必須與 drawPlacement 使用相同的字體大小邏輯
+                const dateFontSize = Math.max(12, signatureScale * 45);
+                
+                if (p.isSignatureBlock && signatureImg) {
+                    sigW = cw * signatureScale;
+                    sigH = (sigW / signatureImg.width) * signatureImg.height;
+                    w = sigW;
+                    // 高度 = 簽名高 + 簽名日期距 + 日期高度估算 + 日期PO距
+                    h += sigH + (dateFontSize * 0.5) + (dateFontSize) + (dateFontSize * 0.5 + 5); 
+                } else {
+                    w = 150; 
+                    if (p.poList.length > 0) {
+                        dom.ctx.font = `${poFontSize}px "Noto Sans TC", sans-serif`;
+                        const maxW = p.poList.reduce((acc, curr) => Math.max(acc, dom.ctx.measureText(curr).width), 0);
+                        w = Math.max(w, maxW);
+                    }
+                }
+                
+                if (p.poList.length > 0) {
+                    h += p.poList.length * poHeight;
+                    if (!p.isSignatureBlock) w += 10;
+                } else if (!p.isSignatureBlock) {
+                    h = poHeight; 
+                }
+
+                return { x: p.x * cw, y: p.y * ch, w: w, h: h };
+            }
+
+            // --- 滑鼠事件 ---
+            
+            function getMousePos(e) {
+                const rect = dom.canvas.getBoundingClientRect();
+                return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+            }
+
+            dom.canvas.addEventListener('mousedown', (e) => {
+                if (!pdfDoc) return;
+                // 修正：只有左鍵 (button 0) 才能觸發拖曳或繪圖，避免右鍵衝突
+                if (e.button !== 0) return; 
+
+                const pos = getMousePos(e);
+                startPos = pos;
+                e.preventDefault();
+
+                if (currentTool === 'cursor') {
+                    const placements = signaturePlacements[currentPage] || [];
+                    for (let i = placements.length - 1; i >= 0; i--) {
+                        const b = getPlacementBounds(placements[i], dom.canvas.width, dom.canvas.height);
+                        if (pos.x >= b.x && pos.x <= b.x + b.w && pos.y >= b.y && pos.y <= b.y + b.h) {
+                            isDragging = true;
+                            draggedObject = { type: 'placement', index: i, data: placements[i] };
+                            dragOffset = { x: pos.x - b.x, y: pos.y - b.y };
+                            dom.canvas.style.cursor = 'grabbing';
+                            redrawFast(); 
+                            return;
+                        }
+                    }
+                    isDragging = false;
+                    draggedObject = null;
+                } else {
+                    isDrawing = true;
+                }
+            });
+
+            dom.canvas.addEventListener('mousemove', (e) => {
+                if (!pdfDoc) return;
+                const pos = getMousePos(e);
+                e.preventDefault();
+
+                if (currentTool === 'cursor') {
+                    if (isDragging && draggedObject) {
+                        const p = draggedObject.data;
+                        p.x = (pos.x - dragOffset.x) / dom.canvas.width;
+                        p.y = (pos.y - dragOffset.y) / dom.canvas.height;
+                        redrawFast();
+                    } else {
+                        let hit = false;
+                        const placements = signaturePlacements[currentPage] || [];
+                        for (const p of placements) {
+                            const b = getPlacementBounds(p, dom.canvas.width, dom.canvas.height);
+                            if (pos.x >= b.x && pos.x <= b.x + b.w && pos.y >= b.y && pos.y <= b.y + b.h) hit = true;
+                        }
+                        dom.canvas.style.cursor = hit ? 'grab' : 'pointer';
+                    }
+                } else if (isDrawing) {
+                    const rect = {
+                        x: Math.min(startPos.x, pos.x),
+                        y: Math.min(startPos.y, pos.y),
+                        w: Math.abs(startPos.x - pos.x),
+                        h: Math.abs(startPos.y - pos.y)
+                    };
+                    currentDrawingRect = rect;
+                    redrawFast();
+                }
+            });
+
+            dom.canvas.addEventListener('mouseup', (e) => {
+                if (!pdfDoc) return;
+                if (e.button !== 0) return; // 忽略非左鍵
+                const pos = getMousePos(e);
+                
+                if (currentTool === 'cursor') {
+                    if (isDragging) {
+                        isDragging = false;
+                        draggedObject = null;
+                        dom.canvas.style.cursor = 'pointer';
+                        updatePageListStatus(currentPage); 
+                        redrawFast();
+                    } else {
+                        const dist = Math.sqrt(Math.pow(pos.x - startPos.x, 2) + Math.pow(pos.y - startPos.y, 2));
+                        if (dist < 5) {
+                            const poText = dom.poNumbers.value.trim();
+                            const poList = poText ? poText.split('\n').filter(t=>t.trim()) : [];
+                            const isMulti = dom.multiPoMode.checked;
+                            
+                            if (isMulti && poList.length === 0) {
+                                showMessage('多請購單模式需輸入編號', 'error');
+                                return;
+                            }
+                            if (!isMulti && !signatureImg && poList.length === 0) {
+                                showMessage('請上傳簽名或輸入請購單編號', 'error');
+                                return;
+                            }
+
+                            if (!signaturePlacements[currentPage]) signaturePlacements[currentPage] = [];
+                            
+                            signaturePlacements[currentPage].push({
+                                x: pos.x / dom.canvas.width,
+                                y: pos.y / dom.canvas.height,
+                                poList: poList,
+                                isSignatureBlock: !isMulti
+                            });
+                            
+                            redrawFast();
+                            updatePageListStatus(currentPage);
+                        }
+                    }
+                } else if (isDrawing && currentDrawingRect) {
+                    if (currentDrawingRect.w > 5 && currentDrawingRect.h > 5) {
+                        if (!pageShapes[currentPage]) pageShapes[currentPage] = [];
+                        
+                        pageShapes[currentPage].push({
+                            type: currentTool,
+                            x: currentDrawingRect.x / dom.canvas.width,
+                            y: currentDrawingRect.y / dom.canvas.height,
+                            w: currentDrawingRect.w / dom.canvas.width,
+                            h: currentDrawingRect.h / dom.canvas.height
+                        });
+                        
+                        updatePageListStatus(currentPage);
+                    }
+                    isDrawing = false;
+                    currentDrawingRect = null;
+                    redrawFast();
+                }
+            });
+
+            // 右鍵刪除 - 已修改為通用刪除，不需切換工具
+            dom.canvas.addEventListener('contextmenu', (e) => {
+                e.preventDefault();
+                const pos = getMousePos(e);
+                const cw = dom.canvas.width;
+                const ch = dom.canvas.height;
+                let deleted = false;
+
+                // 1. 檢查簽名物件
+                const placements = signaturePlacements[currentPage] || [];
+                for (let i = placements.length - 1; i >= 0; i--) {
+                    const b = getPlacementBounds(placements[i], cw, ch);
+                    if (pos.x >= b.x && pos.x <= b.x + b.w && pos.y >= b.y && pos.y <= b.y + b.h) {
+                        placements.splice(i, 1);
+                        deleted = true;
+                        break;
+                    }
+                }
+
+                // 2. 檢查形狀物件 (若未刪除簽名)
+                if (!deleted) {
+                    const shapes = pageShapes[currentPage] || [];
+                    for (let i = shapes.length - 1; i >= 0; i--) {
+                        const s = shapes[i];
+                        const sx = s.x * cw, sy = s.y * ch, sw = s.w * cw, sh = s.h * ch;
+                        if (pos.x >= sx && pos.x <= sx + sw && pos.y >= sy && pos.y <= sy + sh) {
+                            shapes.splice(i, 1);
+                            deleted = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (deleted) {
+                    redrawFast();
+                    showMessage('物件已刪除', 'success');
+                }
+            });
+
+            // --- 匯出功能 ---
+            dom.exportPdfBtn.addEventListener('click', async () => {
+                if (!pdfDoc) return;
+                
+                const checkedBoxes = document.querySelectorAll('.page-checkbox:checked');
+                const pagesToExport = Array.from(checkedBoxes).map(cb => parseInt(cb.value)).sort((a,b)=>a-b);
+
+                if (pagesToExport.length === 0) {
+                    showMessage('請至少勾選一頁進行下載', 'error');
+                    return;
+                }
+
+                showMessage(`正在處理 ${pagesToExport.length} 頁 PDF...`, 'info');
+                dom.loader.classList.remove('hidden');
+
+                try {
+                    const { jsPDF } = window.jspdf;
+                    const pdf = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
+                    const tempCanvas = document.createElement('canvas');
+                    const tempCtx = tempCanvas.getContext('2d');
+
+                    for (let i = 0; i < pagesToExport.length; i++) {
+                        const pageNum = pagesToExport[i];
+                        if (i > 0) pdf.addPage();
+
+                        const page = await pdfDoc.getPage(pageNum);
+                        const viewport = page.getViewport({ scale: 2.0 }); 
+                        tempCanvas.width = viewport.width;
+                        tempCanvas.height = viewport.height;
+                        
+                        const renderContext = { canvasContext: tempCtx, viewport: viewport };
+                        await page.render(renderContext).promise;
+
+                        const shapes = pageShapes[pageNum] || [];
+                        const cw = tempCanvas.width;
+                        const ch = tempCanvas.height;
+                        
+                        shapes.forEach(shape => {
+                            const x = shape.x * cw, y = shape.y * ch, w = shape.w * cw, h = shape.h * ch;
+                            tempCtx.save();
+                            if (shape.type === 'whiteout') {
+                                tempCtx.fillStyle = 'white';
+                                tempCtx.fillRect(x,y,w,h);
+                            } else if (shape.type === 'highlight') {
+                                tempCtx.fillStyle = 'rgba(255, 255, 0, 0.4)';
+                                tempCtx.fillRect(x,y,w,h);
+                            } else if (shape.type === 'box') {
+                                tempCtx.strokeStyle = 'red';
+                                tempCtx.lineWidth = 4; 
+                                tempCtx.strokeRect(x,y,w,h);
+                            }
+                            tempCtx.restore();
+                        });
+
+                        const placements = signaturePlacements[pageNum] || [];
+                        placements.forEach(p => {
+                            const poFontSizePx = poFontSize * 2; // 匯出時字體放大 (因為 scale 2.0)
+                            // 匯出時也應用相同的日期大小邏輯 (需乘上 scale 2.0 的比例，這裡大約抓個係數)
+                            const dateFontSize = Math.max(24, signatureScale * 90); 
+                            
+                            let currentY = p.y * ch;
+                            let sigW = 0, sigH = 0;
+                            if (p.isSignatureBlock && signatureImg) {
+                                sigW = cw * signatureScale;
+                                sigH = (sigW / signatureImg.width) * signatureImg.height;
+                            } else { sigW = 300; } 
+                            
+                            const centerX = (p.x * cw) + (sigW / 2);
+                            
+                            if (p.isSignatureBlock && signatureImg) {
+                                tempCtx.drawImage(signatureImg, p.x * cw, currentY, sigW, sigH);
+                                currentY += sigH + (dateFontSize * 0.5);
+                                
+                                tempCtx.font = `bold ${dateFontSize}px "Noto Sans TC", sans-serif`;
+                                tempCtx.fillStyle = 'black';
+                                tempCtx.textAlign = 'center';
+                                tempCtx.fillText(todayDate, centerX, currentY);
+                                // 匯出時同樣應用防重疊間距
+                                currentY += (dateFontSize * 0.5) + 10 + poFontSizePx;
+                            }
+
+                            if (p.poList && p.poList.length > 0) {
+                                tempCtx.font = `${poFontSizePx}px "Noto Sans TC", sans-serif`;
+                                tempCtx.fillStyle = 'black';
+                                tempCtx.textAlign = p.isSignatureBlock ? 'center' : 'left';
+                                const posX = p.isSignatureBlock ? centerX : (p.x * cw);
+                                p.poList.forEach(po => {
+                                    tempCtx.fillText(po, posX, currentY);
+                                    currentY += (poFontSizePx + 12);
+                                });
+                            }
+                            tempCtx.textAlign = 'left';
+                        });
+
+                        const imgData = tempCanvas.toDataURL('image/jpeg', 0.95);
+                        const pdfW = pdf.internal.pageSize.getWidth();
+                        const pdfH = pdf.internal.pageSize.getHeight();
+                        pdf.addImage(imgData, 'JPEG', 0, 0, pdfW, pdfH);
+                    }
+
+                    let filename = `Signed_Doc_${Date.now()}.pdf`;
+                    for (let pid of pagesToExport) {
+                        if (signaturePlacements[pid] && signaturePlacements[pid][0] && signaturePlacements[pid][0].poList[0]) {
+                            const branch = dom.branchSelect.value;
+                            const po = signaturePlacements[pid][0].poList[0];
+                            filename = branch ? `${branch}-${po}_驗收附件.pdf` : `${po}_驗收附件.pdf`;
+                            break;
+                        }
+                    }
+
+                    pdf.save(filename);
+                    showMessage('下載完成！', 'success');
+
+                } catch (err) {
+                    console.error(err);
+                    showMessage('匯出失敗: ' + err.message, 'error');
+                } finally {
+                    dom.loader.classList.add('hidden');
+                }
+            });
+
+            dom.pdfFile.addEventListener('change', loadPDF);
+            dom.signatureImage.addEventListener('change', (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = (evt) => {
+                    const base64 = evt.target.result;
+                    localStorage.setItem('savedSignature', base64); // 儲存到 LocalStorage
+                    loadSignatureImageFromBase64(base64);
+                };
+                reader.readAsDataURL(file);
+            });
+            dom.scaleFactor.addEventListener('input', (e) => {
+                dom.scaleValue.textContent = e.target.value + '%';
+                signatureScale = e.target.value / 100;
+                redrawFast();
+            });
+            dom.thresholdSlider.addEventListener('input', (e) => {
+                dom.thresholdValue.textContent = e.target.value;
+                applySignatureProcessing();
+            });
+            dom.poFontSizeSlider.addEventListener('input', (e) => {
+                poFontSize = parseInt(e.target.value);
+                dom.poFontSizeValue.textContent = poFontSize + 'px';
+                redrawFast();
+            });
+
+            dom.prevPageBtn.addEventListener('click', () => {
+                if (currentPage > 1) renderPage(currentPage - 1);
+            });
+            dom.nextPageBtn.addEventListener('click', () => {
+                if (pdfDoc && currentPage < pdfDoc.numPages) renderPage(currentPage + 1);
+            });
+            
+            dom.deletePdfBtn.addEventListener('click', () => location.reload()); 
+            dom.deleteSigBtn.addEventListener('click', () => {
+                signatureImg = null;
+                rawSignatureImg = null;
+                localStorage.removeItem('savedSignature'); // 清除 LocalStorage
+                dom.signatureStatus.textContent = "未選擇圖片";
+                dom.signatureImage.value = "";
+                showMessage('簽名已移除', 'info');
+                redrawFast();
+                updateControls();
+            });
+
+            function updateControls() {
+                dom.pageInfo.textContent = pdfDoc ? `${currentPage} / ${pdfDoc.numPages}` : '0 / 0';
+                dom.prevPageBtn.disabled = !pdfDoc || currentPage <= 1;
+                dom.nextPageBtn.disabled = !pdfDoc || currentPage >= pdfDoc.numPages;
+                dom.exportPdfBtn.disabled = !pdfDoc;
+                dom.deletePdfBtn.disabled = !pdfDoc;
+                dom.deleteSigBtn.disabled = !signatureImg;
+                dom.toolBtns.forEach(b => b.disabled = !pdfDoc);
+                
+                dom.toolBtns.forEach(btn => {
+                    if (btn.dataset.tool === currentTool) {
+                         btn.classList.add('bg-white', 'shadow-sm', 'text-gray-800');
+                         btn.classList.remove('text-gray-600', 'hover:bg-gray-200');
+                    } else {
+                         btn.classList.remove('bg-white', 'shadow-sm', 'text-gray-800');
+                         btn.classList.add('text-gray-600', 'hover:bg-gray-200');
+                    }
+                });
+            }
+
+            // 初始化：檢查 LocalStorage
+            const savedSig = localStorage.getItem('savedSignature');
+            if (savedSig) {
+                loadSignatureImageFromBase64(savedSig, '自動載入');
+            } else {
+                updateControls();
+            }
+        };
+    </script>
+</body>
+</html>
